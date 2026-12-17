@@ -1,4 +1,4 @@
-use crate::models::{DirectoryResult, ScanStats};
+use crate::models::{DirectoryResult, FileRecord, ScanStats};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,6 +55,12 @@ pub fn scan_directory(path: &Path) -> DirectoryResult {
         } else if metadata.is_file() {
             result.stats.files += 1;
             result.stats.total_bytes += metadata.len();
+
+            result.records.push(FileRecord {
+                path: entry.path(),
+                size: metadata.len(),
+                modified_at: metadata.modified().ok(),
+            });
         }
     }
 

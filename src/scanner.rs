@@ -14,42 +14,6 @@ pub fn scan(root: &Path) -> ScanStats {
         stats.merge(&result.stats);
 
         stack.extend(result.subdirectories);
-
-        let entries = match fs::read_dir(&current_dir) {
-            Ok(entries) => entries,
-            Err(_) => {
-                stats.errors += 1;
-                continue;
-            }
-        };
-
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(_) => {
-                    stats.errors += 1;
-                    continue;
-                }
-            };
-
-            let metadata = match entry.metadata() {
-                Ok(metadata) => metadata,
-                Err(_) => {
-                    stats.errors += 1;
-                    continue;
-                }
-            };
-
-            if metadata.is_symlink() {
-                stats.skipped_links += 1;
-            } else if metadata.is_dir() {
-                stats.directories += 1;
-                stack.push(entry.path());
-            } else if metadata.is_file() {
-                stats.files += 1;
-                stats.total_bytes += metadata.len();
-            }
-        }
     }
 
     stats

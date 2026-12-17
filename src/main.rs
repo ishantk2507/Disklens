@@ -1,4 +1,5 @@
 mod models;
+mod parallel;
 mod scanner;
 
 use std::env;
@@ -21,7 +22,13 @@ fn main() -> ExitCode {
     }
 
     let start_time = Instant::now();
-    let stats = scanner::scan(&path);
+    let stats = parallel::scan_parallel(
+        &path,
+        env::args()
+            .nth(2)
+            .and_then(|arg| arg.parse::<usize>().ok())
+            .unwrap_or(4),
+    );
     let duration = start_time.elapsed();
 
     let total_entries = stats.files + stats.directories;

@@ -10,16 +10,53 @@ struct WorkState {
     stack: Vec<PathBuf>,
     active_workers: usize,
     stopped: bool,
+    progress: Progress,
 }
 
 type SharedState = Arc<(Mutex<WorkState>, Condvar)>;
 
-pub fn scan_parallel(root: &Path, num_workers: usize) -> io::Result<ScanIndex> {
-    run_workers(root, num_workers, scan_directory)
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Progress {
+    pub files: u64,
+    pub directories_processed: u64,
+    pub logical_bytes: u64,
+}
+
+#[derive(Clone)]
+pub struct ScanControl(SharedState);
+
+impl ScanControl {
+    pub fn cancel(&self) {
+        stop(&self.0);
+    }
+
+    pub fn progress(&self) -> Progress {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner()).progress
+    }
+}
+
+// Only the control handle is cloneable. Running a scan consumes its work queue.
+pub struct ScanJob(SharedState);
+
+impl ScanJob {
+    pub fn new(root: &Path) -> (Self, ScanControl) {
+        let state = WorkState {
+            stack: vec![root.to_path_buf()],
+            active_workers: 0,
+            stopped: false,
+            progress: Progress::default(),
+        };
+        let shared = Arc::new((Mutex::new(state), Condvar::new()));
+        (Self(shared.clone()), ScanControl(shared))
+    }
+
+    pub fn run(self, num_workers: usize) -> io::Result<ScanIndex> {
+        run_workers(self, num_workers, scan_directory)
+    }
 }
 
 fn run_workers(
-    root: &Path,
+    job: ScanJob,
     num_workers: usize,
     scan: fn(&Path) -> DirectoryResult,
 ) -> io::Result<ScanIndex> {
@@ -30,14 +67,7 @@ fn run_workers(
         ));
     }
 
-    let work_state = WorkState {
-        stack: vec![root.to_path_buf()],
-        active_workers: 0,
-        stopped: false,
-    };
-
-    let shared = SharedState::new((Mutex::new(work_state), Condvar::new()));
-
+    let shared = job.0;
     let mut handles = Vec::new();
     let mut failure = None;
 
@@ -64,6 +94,9 @@ fn run_workers(
 
     match failure {
         Some(error) => Err(error),
+        None if shared.0.lock().unwrap_or_else(|e| e.into_inner()).stopped => {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "scan cancelled"))
+        }
         None => Ok(index),
     }
 }
@@ -72,6 +105,7 @@ fn stop(shared: &SharedState) {
     let (mutex, cvar) = shared.as_ref();
     let mut state = mutex.lock().unwrap_or_else(|error| error.into_inner());
     state.stopped = true;
+    state.stack.clear();
     cvar.notify_all();
 }
 
@@ -92,8 +126,10 @@ fn worker(shared: SharedState, scan: fn(&Path) -> DirectoryResult) -> ScanIndex 
 
     while let Some(path) = acquire_work(&shared) {
         let result = scan(&path);
+        let files = result.stats.files;
+        let bytes = result.stats.total_bytes;
         let subdirectories = index.add_directory(path, result);
-        complete_work(&shared, subdirectories);
+        complete_work(&shared, subdirectories, files, bytes);
     }
 
     index
@@ -120,7 +156,7 @@ fn acquire_work(shared: &SharedState) -> Option<PathBuf> {
     }
 }
 
-fn complete_work(shared: &SharedState, subdirs: Vec<PathBuf>) {
+fn complete_work(shared: &SharedState, subdirs: Vec<PathBuf>, files: u64, bytes: u64) {
     let (mutex, cvar) = shared.as_ref();
 
     let Ok(mut state) = mutex.lock() else { return };
@@ -128,6 +164,9 @@ fn complete_work(shared: &SharedState, subdirs: Vec<PathBuf>) {
         return;
     }
 
+    state.progress.files += files;
+    state.progress.logical_bytes += bytes;
+    state.progress.directories_processed += 1;
     state.stack.extend(subdirs);
     state.active_workers -= 1;
 
@@ -141,10 +180,33 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn cancellation_wakes_waiters_and_discards_pending_work() {
+        let (job, control) = ScanJob::new(Path::new("root"));
+        let shared = job.0.clone();
+        let root = acquire_work(&shared).unwrap();
+        complete_work(&shared, vec![root], 2, 42);
+        let active = acquire_work(&shared).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = thread::spawn(move || tx.send(acquire_work(&shared)).unwrap());
+        control.cancel();
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap()
+                .is_none()
+        );
+        waiter.join().unwrap();
+        complete_work(&job.0, vec![active], 1, 10);
+        assert_eq!(control.progress().logical_bytes, 42);
+        assert_eq!(job.run(2).unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
     fn worker_panic_stops_peers_and_rejects_partial_results() {
         let (tx, rx) = std::sync::mpsc::channel();
         let coordinator = thread::spawn(move || {
-            let result = run_workers(Path::new("root"), 4, |_| panic!("injected failure"));
+            let result = run_workers(ScanJob::new(Path::new("root")).0, 4, |_| {
+                panic!("injected failure")
+            });
             tx.send(result).unwrap();
         });
         let error = rx
@@ -171,7 +233,12 @@ mod tests {
         );
 
         for workers in [1, 12] {
-            let index = scan_parallel(&root, workers).unwrap();
+            let (job, control) = ScanJob::new(&root);
+            let index = job.run(workers).unwrap();
+            let progress = control.progress();
+            assert_eq!(progress.files, 2);
+            assert_eq!(progress.logical_bytes, 8);
+            assert_eq!(progress.directories_processed, 3);
             let stats = &index.stats;
             assert_eq!(stats.files, expected.files);
             assert_eq!(stats.directories, expected.directories);

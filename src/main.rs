@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     let path = match args.next() {
         Some(path) => PathBuf::from(path),
         None => {
-            eprintln!("Usage: disklens <directory> [workers]");
+            eprintln!("Usage: disklens <directory> [workers] [limit]");
             return ExitCode::FAILURE;
         }
     };
@@ -31,6 +31,21 @@ fn main() -> ExitCode {
         },
         None => 12,
     };
+
+    let limit = match args.next() {
+        Some(value) => match value.to_str().and_then(|v| v.parse::<usize>().ok()) {
+            Some(n) => n,
+            None => {
+                eprintln!("Expected a nonnegative result limit");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => 10,
+    };
+    if args.next().is_some() {
+        eprintln!("Usage: disklens <directory> [workers] [limit]");
+        return ExitCode::FAILURE;
+    }
 
     if let Err(error) = scanner::validate_root(&path) {
         eprintln!("Cannot scan {}: {error}", path.display());
@@ -64,7 +79,7 @@ fn main() -> ExitCode {
     let elapsed = start_time.elapsed();
     drop(done);
     let _ = reporter.join();
-    let index = match result {
+    let mut index = match result {
         Err(error) if error.kind() == io::ErrorKind::Interrupted => {
             eprintln!("Scan cancelled.");
             return ExitCode::FAILURE;
@@ -75,7 +90,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let aggregation_start = Instant::now();
+    index.aggregate_sizes();
+    let aggregation_elapsed = aggregation_start.elapsed();
     let stats = &index.stats;
+    if let Some(root) = index.directories.first() {
+        println!("Root files only: {} logical bytes", root.direct_bytes);
+        println!(
+            "Root including subdirectories: {} logical bytes",
+            root.subtree_bytes
+        );
+    }
 
     println!("Scanning: {}", path.display());
     println!("Workers: {}", num_workers);
@@ -91,5 +116,16 @@ fn main() -> ExitCode {
     );
     println!("Scan and merge elapsed: {:.2?}", elapsed);
 
+    println!("Directory aggregation elapsed: {aggregation_elapsed:.2?}");
+    if limit > 0 {
+        println!("\nLargest files (logical bytes)");
+        for (size, file) in index.largest_files(limit) {
+            println!("{size:>15}  {}", file.display());
+        }
+        println!("\nLargest subdirectories (recursive logical bytes)");
+        for (size, dir) in index.largest_directories(limit) {
+            println!("{size:>15}  {}", dir.display());
+        }
+    }
     ExitCode::SUCCESS
 }

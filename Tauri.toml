@@ -1,0 +1,27 @@
+productName = "DiskLens"
+version = "2.7.1"
+identifier = "local.disklens.desktop"
+[build]
+frontendDist = "dist"
+[app.security]
+csp = "default-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+[[app.windows]]
+title = "DiskLens 2.7.1"
+width = 600
+height = 380
+visible = false
+decorations = false
+transparent = true
+shadow = false
+resizable = false
+maximizable = false
+[bundle]
+icon = ["icons/icon.ico"]
+active = true
+targets = ["nsis"]
+publisher = "DiskLens"
+[bundle.windows.webviewInstallMode]
+type = "downloadBootstrapper"
+silent = true
+[bundle.windows.nsis]
+installMode = "currentUser"

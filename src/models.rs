@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -82,7 +83,80 @@ fn largest<'a>(
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Category {
+    Video,
+    Images,
+    Audio,
+    Documents,
+    Archives,
+    Applications,
+    SourceCode,
+    DevelopmentArtifacts,
+    Other,
+}
+
+impl Category {
+    // The caller normalizes ASCII case once per extension.
+    fn from_extension(ext: &str) -> Self {
+        match ext {
+            "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" | "mpeg" => Self::Video,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "heic" | "avif" | "tif"
+            | "tiff" | "ico" => Self::Images,
+            "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" | "wma" => Self::Audio,
+            "pdf" | "txt" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "csv"
+            | "md" | "rtf" | "epub" => Self::Documents,
+            "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" | "cab" => Self::Archives,
+            "exe" | "msi" | "msix" | "appx" | "dll" | "com" => Self::Applications,
+            "rs" | "py" | "c" | "cpp" | "h" | "hpp" | "cs" | "java" | "js" | "jsx" | "ts"
+            | "tsx" | "go" | "html" | "css" | "ps1" | "sh" | "rb" | "php" | "swift" | "kt" => {
+                Self::SourceCode
+            }
+            "obj" | "o" | "pdb" | "rlib" | "rmeta" | "lib" | "class" | "pyc" | "exp" | "ilk" => {
+                Self::DevelopmentArtifacts
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Usage {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct Breakdown {
+    pub categories: BTreeMap<Category, Usage>,
+    pub extensions: HashMap<OsString, Usage>,
+}
+
 impl ScanIndex {
+    pub fn breakdown(&self) -> Breakdown {
+        let mut result = Breakdown::default();
+        // Reuse the buffer, allocating map keys only for distinct extensions.
+        let mut ext = OsString::new();
+        for file in self.directories.iter().flat_map(|dir| &dir.files) {
+            ext.clear();
+            ext.push(file.path.extension().unwrap_or_default());
+            ext.make_ascii_lowercase();
+            let usage = match result.extensions.get_mut(&ext) {
+                Some(usage) => usage,
+                None => result.extensions.entry(ext.clone()).or_default(),
+            };
+            usage.files += 1;
+            usage.bytes += file.size;
+        }
+        for (ext, usage) in &result.extensions {
+            let category = Category::from_extension(ext.to_str().unwrap_or_default());
+            let total = result.categories.entry(category).or_default();
+            total.files += usage.files;
+            total.bytes += usage.bytes;
+        }
+        result
+    }
+
     pub fn largest_files(&self, limit: usize) -> Vec<(u64, &Path)> {
         largest(
             self.directories
@@ -146,6 +220,55 @@ impl ScanIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breakdown_counts_each_file_once_and_preserves_unknowns() {
+        let mut index = ScanIndex::default();
+        assert!(index.breakdown().categories.is_empty());
+        for (folder, names) in [
+            (
+                "root",
+                ["a.JPG", "b.jpg", "c.MP4", "d.wav", "e.pdf", "f.tar.GZ"],
+            ),
+            (
+                "root/sub",
+                ["g.EXE", "h.rs", "i.pdb", "README", ".env", "j.weird"],
+            ),
+        ] {
+            let mut result = DirectoryResult::default();
+            for (i, name) in names.into_iter().enumerate() {
+                let size = i as u64;
+                result.stats.files += 1;
+                result.stats.total_bytes += size;
+                result.records.push(FileRecord {
+                    path: Path::new(folder).join(name),
+                    size,
+                    modified_at: None,
+                });
+            }
+            index.add_directory(folder.into(), result);
+        }
+        let report = index.breakdown();
+        assert_eq!(report.categories.len(), 9);
+        assert_eq!(report.categories[&Category::Other].files, 3);
+        assert_eq!(report.categories[&Category::Archives].bytes, 5);
+        assert_eq!(report.categories[&Category::Images].files, 2);
+        assert_eq!(report.extensions[std::ffi::OsStr::new("jpg")].bytes, 1);
+        assert_eq!(report.extensions[std::ffi::OsStr::new("")].files, 2);
+        for totals in [
+            report.categories.values().collect::<Vec<_>>(),
+            report.extensions.values().collect(),
+        ] {
+            assert_eq!(
+                totals.iter().map(|u| u.files).sum::<u64>(),
+                index.stats.files
+            );
+            assert_eq!(
+                totals.iter().map(|u| u.bytes).sum::<u64>(),
+                index.stats.total_bytes
+            );
+        }
+    }
 
     #[test]
     fn rankings_use_recursive_sizes_and_break_ties_at_the_cutoff() {

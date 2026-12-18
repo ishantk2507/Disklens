@@ -117,7 +117,29 @@ fn main() -> ExitCode {
     println!("Scan and merge elapsed: {:.2?}", elapsed);
 
     println!("Directory aggregation elapsed: {aggregation_elapsed:.2?}");
+    let report = index.breakdown();
+    println!("\nStorage by type (logical bytes)");
+    for (category, usage) in report.categories {
+        println!(
+            "{:>15}  {:>8} files  {category:?}",
+            usage.bytes, usage.files
+        );
+    }
     if limit > 0 {
+        let mut extensions: Vec<_> = report.extensions.into_iter().collect();
+        extensions.sort_unstable_by(|(a, left), (b, right)| {
+            right.bytes.cmp(&left.bytes).then_with(|| a.cmp(b))
+        });
+        println!("\nLargest extensions (logical bytes)");
+        for (ext, usage) in extensions.into_iter().take(limit) {
+            let label = if ext.is_empty() {
+                "(no extension)".to_owned()
+            } else {
+                format!(".{}", ext.to_string_lossy())
+            };
+            println!("{:>15}  {:>8} files  {label}", usage.bytes, usage.files);
+        }
+
         println!("\nLargest files (logical bytes)");
         for (size, file) in index.largest_files(limit) {
             println!("{size:>15}  {}", file.display());

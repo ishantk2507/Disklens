@@ -1,7 +1,21 @@
 [package]
 name = "Disklens"
-version = "0.1.0"
+version = "2.7.1"
 edition = "2024"
+default-run = "Disklens"
 
 [dependencies]
 
+tauri = { version = "2", features = ["config-toml"] }
+windows-core = "0.61"
+serde_json = "1"
+blake3 = "1"
+rfd = "0.15"
+windows = { version = "0.61", features = ["Win32_System_IO","Win32_System_Ioctl","Win32_UI_WindowsAndMessaging","Win32_UI_Shell", "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Diagnostics_ToolHelp"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = ["config-toml"] }
+
+[[bin]]
+name = "DiskLensDesktop"
+path = "src/desktop.rs"
